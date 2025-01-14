@@ -2,6 +2,8 @@ module main
 
 import os
 import readline as rl
+import strings
+import time
 
 const hl_bin = '/usr/bin/highlight'
 const endtag = '<endtag/>'
@@ -14,24 +16,28 @@ fn main() {
 
 	outer: for {
 		filename := rl.read_line('Enter the file path:')!
+		sw := time.new_stopwatch()
 		if filename == 'exit' {
 			return
 		}
 		p.stdin_write('eof=\x01;tag=' + endtag + ';syntax=' + 'vlang' + '\n')
 
-		for line in os.read_lines(filename)! {
-			p.stdin_write(line + '\n')
-		}
+		// p.stdin_write(os.read_file(filename)! + '\n')
+		p.stdin_write(os.read_file(filename)!)
 		p.stdin_write('\n\x01\n')
 
-		// read highlight output
-		inner: for {
+		mut bl := strings.new_builder(512)
+
+		for {
 			result := p.stdout_read()
-			if result.contains(endtag) {
-				break inner
-			} else {
-				print(result)
+			// if result.len > 0 {
+			bl.write_string(result)
+			if result.ends_with(endtag + '\n') {
+				print(bl[0..bl.len - 11].str())
+				println('Greeting the world took: ${sw.elapsed().milliseconds()}ms')
+				continue outer
 			}
+			// }
 		}
 	}
 }
