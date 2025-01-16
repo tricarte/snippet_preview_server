@@ -1,17 +1,23 @@
 module main
 
 import os
-import readline as rl
 import strings
-// import time
+import time
 import db.sqlite
 import net.unix
 import term
+import xiusin.cache
 
 const hl_bin = '/usr/bin/highlight'
 const endtag = '<endtag/>'
 const socket_path = '/tmp/preview_server.sock'
 const dbpath = os.home_dir() + '/repos/sniploc-bulma-carton/src/db/dbase.sqlite'
+
+struct CacheItem {
+	hl      string
+	nohl    string
+	snptype string
+}
 
 const synmap = {
 	'php':             'php'
@@ -47,7 +53,7 @@ const synmap = {
 fn main() {
 	// Run highlight in service-mode
 	mut p := os.new_process(hl_bin)
-	p.set_args(['--service-mode', '--out-format', 'ansi', '--fragment', '--style=seashell'])
+	p.set_args(['--service-mode', '--out-format=ansi', '--fragment', '--style=seashell'])
 	p.set_redirect_stdio()
 	p.run()
 
@@ -61,53 +67,62 @@ fn main() {
 		l.close() or { panic('Error closing the connection!') }
 	}
 
-	db := sqlite.connect_full(dbpath, [.readonly], 'unix')!
+	mut cacher := cache.new(cleanup_interval: time.second * 3600)
+	mut cached := cacher.table('snippets')!
 	outer: for {
+		// TODO: continue thing
 		mut new_conn := l.accept() or { continue }
 		mut buf := []u8{len: 100, init: 0}
 		read := new_conn.read(mut buf) or {
 			println('Server read: connection dropped')
 			return
 		}
-		uuid, hl := buf.bytestr().split_once(' ')?
-		// println('${uuid} ${hl}')
-		row := db.exec_param(query, uuid)!
-		snp := row[0].vals
+		uuid, hl := buf[..read].bytestr().split_once(' ')?
 
-		// TODO: Handle empty description
-		// hlighted = $gen->generateString($snp[0]); # highlighted snippet
-		// filename := rl.read_line('Enter the file path:')!
-		// sw := time.new_stopwatch()
-		// if filename == 'exit' {
-		// 	return
-		// }
-		p.stdin_write('eof=\x01;tag=' + endtag + ';syntax=' + synmap[snp[1]] + '\n')
+		if !cached.exists(uuid) {
+			row := db.exec_param(query, uuid)!
+			snp := row[0].vals
 
-		// p.stdin_write(os.read_file(filename)!)
-		p.stdin_write(snp[0] + '\n')
-		p.stdin_write('\n\x01\n')
+			p.stdin_write('eof=\x01;tag=' + endtag + ';syntax=' + synmap[snp[1]] + '\n')
 
-		mut bl := strings.new_builder(512)
+			p.stdin_write(snp[0] + '\n')
+			p.stdin_write('\n\x01\n')
 
-		if snp[2] != '' {
-			bl.writeln(term.red('DESCRIPTION:') + '\n')
-			bl.writeln(snp[2] + '\n')
-		}
-		bl.writeln(term.red('CODE:') + '\n')
+			mut bl := strings.new_builder(512)
 
-		for {
-			result := p.stdout_read()
-			bl.write_string(result)
-			if result.ends_with(endtag + '\n') {
-				// print(bl[0..bl.len - 11].str())
-				// println('Greeting the world took: ${sw.elapsed().milliseconds()}ms')
-				new_conn.write_string(bl[0..bl.len - 11].str()) or {
-					println('Server write: connection dropped')
-					return
-				}
-				new_conn.close()!
-				continue outer
+			if snp[2] != '' {
+				bl.writeln(term.red('DESCRIPTION:') + '\n')
+				bl.writeln(snp[2] + '\n')
 			}
-		}
-	}
+			bl.writeln(term.red('CODE:') + '\n')
+
+			// Read highlighted code from 'highlight'
+			for {
+				result := p.stdout_read()
+				bl.write_string(result)
+				// TODO: This 'if' is really necessary?
+				if result.ends_with(endtag + '\n') {
+					new_conn.write_string(bl[0..bl.len - 11].str()) or {
+						println('Server write: connection dropped')
+						return
+					}
+
+					cached.not_found_add(uuid, CacheItem{
+						hl:      bl[0..bl.len - 11].str()
+						nohl:    snp[0]
+						snptype: snp[1]
+					}, 0)
+					new_conn.close()!
+					continue outer
+				}
+			} // end of inner for
+		} else { // Cache does not exist!
+			if hl == 'hl' {
+				new_conn.write_string(cached.value(uuid)!.json[CacheItem]()!.hl)!
+			} else {
+				new_conn.write_string(cached.value(uuid)!.json[CacheItem]()!.nohl)!
+			}
+			new_conn.close()!
+		} // end of cache check
+	} // end of outer for
 }
