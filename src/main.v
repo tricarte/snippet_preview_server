@@ -8,10 +8,14 @@ import net.unix
 import term
 import xiusin.cache
 
-const hl_bin = '/usr/bin/highlight'
 const endtag = '<endtag/>'
 const socket_path = '/tmp/preview_server.sock'
 const dbpath = os.home_dir() + '/repos/sniploc-bulma-carton/src/db/dbase.sqlite'
+
+const hl_bin = os.find_abs_path_of_executable('highlight') or {
+	eprintln('highlight is not installed or permission error!')
+	exit(1)
+}
 
 struct CacheItem {
 	hl      string
@@ -20,34 +24,11 @@ struct CacheItem {
 }
 
 const synmap = {
-	'php':             'php'
-	'javascript':      'javascript'
-	'html':            'html'
-	'css':             'css'
 	'python':          'py'
 	'plaintext':       'txt'
-	'sql':             'sql'
-	'xml':             'xml'
 	'sh':              'shellscript'
-	'json':            'json'
-	'c':               'c'
-	'perl':            'perl'
-	'nginx':           'nginx'
-	'markdown':        'markdown'
-	'cpp':             'cpp'
-	'dockerfile':      'dockerfile'
-	'yaml':            'yaml'
 	'vim':             'vimscript'
 	'inode/directory': 'txt'
-	'go':              'go'
-	'kotlin':          'kotlin'
-	'makefile':        'makefile'
-	'qml':             'qml'
-	'rust':            'rust'
-	'typescript':      'typescript'
-	'ini':             'ini'
-	'lua':             'lua'
-	'vlang':           'vlang'
 }
 
 fn main() {
@@ -57,7 +38,7 @@ fn main() {
 	p.set_redirect_stdio()
 	p.run()
 
-	query := 'SELECT content, type, description FROM snpy_items WHERE snpy_items.uuid IS ?'
+	query := 'SELECT content, type, description, title FROM snpy_items WHERE snpy_items.uuid IS ?'
 
 	db := sqlite.connect_full(dbpath, [.readonly], 'unix')!
 	_ := db.exec_none('PRAGMA synchronous = OFF;PRAGMA cache_size = 5000')
@@ -83,12 +64,17 @@ fn main() {
 			row := db.exec_param(query, uuid)!
 			snp := row[0].vals
 
-			p.stdin_write('eof=\x01;tag=' + endtag + ';syntax=' + synmap[snp[1]] + '\n')
+			syn := if snp[1] in synmap { synmap[snp[1]] } else { snp[1] }
+
+			p.stdin_write('eof=\x01;tag=${endtag};syntax=${syn}\n')
 
 			p.stdin_write(snp[0] + '\n')
 			p.stdin_write('\n\x01\n')
 
 			mut bl := strings.new_builder(512)
+
+			// The title
+			bl.writeln(term.bold(term.underline(term.green(snp[3]))) + '\n')
 
 			if snp[2] != '' {
 				bl.writeln(term.red('DESCRIPTION:') + '\n')
@@ -102,13 +88,13 @@ fn main() {
 				bl.write_string(result)
 				// TODO: This 'if' is really necessary?
 				if result.ends_with(endtag + '\n') {
-					new_conn.write_string(bl[0..bl.len - 11].str()) or {
+					new_conn.write_string(bl[..bl.len - 11].str()) or {
 						println('Server write: connection dropped')
 						return
 					}
 
 					cached.not_found_add(uuid, CacheItem{
-						hl:      bl[0..bl.len - 11].str()
+						hl:      bl[..bl.len - 11].str()
 						nohl:    snp[0]
 						snptype: snp[1]
 					}, 0)
