@@ -8,6 +8,10 @@ import net.unix
 import term
 import xiusin.cache
 
+#include <unistd.h>
+
+fn C.setsid() int
+
 const endtag = '<endtag/>'
 const socket_path = '/tmp/preview_server.sock'
 const dbpath = os.home_dir() + '/repos/sniploc-bulma-carton/src/db/dbase.sqlite'
@@ -32,6 +36,41 @@ const synmap = {
 }
 
 fn main() {
+	mut pid := os.fork()
+	if pid < 0 {
+		panic('Fork failed')
+	}
+	if pid > 0 {
+		// Parent process exits
+		exit(0)
+	}
+	// println('Service PID: ${os.getpid()}')
+	if C.setsid() < 0 {
+		panic('could not detach')
+	}
+
+	pid = os.fork()
+	if pid < 0 {
+		panic('Fork failed')
+	}
+	if pid > 0 {
+		// Parent process exits
+		exit(0)
+	}
+	println('Service PID: ${os.getpid()}')
+	os.chdir('/')!
+	// Redirect standard file descriptors to /dev/null
+	// If you don't do this then the terminal will hang
+	// when you want to close it.
+	mut stdin := os.stdin()
+	mut stdout := os.stdout()
+	mut stderr := os.stderr()
+	stdin.reopen('/dev/null', 'r')!
+	stdout.reopen('/dev/null', 'w')!
+	stderr.reopen('/dev/null', 'w')!
+
+	// We continue our way as a fork.
+
 	// Run highlight in service-mode
 	mut p := os.new_process(hl_bin)
 	p.set_args(['--service-mode', '--out-format=ansi', '--fragment', '--style=seashell'])
