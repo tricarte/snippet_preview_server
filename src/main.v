@@ -15,6 +15,7 @@ fn C.setsid() int
 const endtag = '<endtag/>'
 const socket_path = '/tmp/preview_server.sock'
 const dbpath = os.home_dir() + '/repos/sniploc-bulma-carton/src/db/dbase.sqlite'
+const fpid = os.home_dir() + '/.local/state/snippet_preview_server/pid'
 
 const hl_bin = os.find_abs_path_of_executable('highlight') or {
 	eprintln('highlight is not installed or permission error!')
@@ -35,7 +36,38 @@ const synmap = {
 	'inode/directory': 'txt'
 }
 
+fn signal_handler(signal os.Signal) {
+	match signal {
+		.term, .int, .tstp, .abrt {
+			os.rm(fpid) or { panic('Could not delete PID file') }
+		}
+		else {
+			println('Received unknown signal: ${signal}')
+		}
+	}
+}
+
 fn main() {
+	// Register signal handlers
+	os.signal_opt(.term, signal_handler)!
+	os.signal_opt(.int, signal_handler)!
+	os.signal_opt(.tstp, signal_handler)!
+	os.signal_opt(.abrt, signal_handler)!
+
+	if !os.is_dir(fpid) {
+		os.mkdir_all(os.dir(fpid)) or { panic('Could not create pid file directory!') }
+	}
+
+	if os.is_file(fpid) {
+		pid := os.read_file(fpid) or { panic('Could not read PID file!') }
+		if os.is_dir('/proc/${pid}') {
+			println('Process is already running!')
+			exit(0)
+		} else {
+			os.rm(fpid) or { panic('Could not delete PID file') }
+		}
+	}
+
 	mut pid := os.fork()
 	if pid < 0 {
 		panic('Fork failed')
@@ -44,9 +76,9 @@ fn main() {
 		// Parent process exits
 		exit(0)
 	}
-	// println('Service PID: ${os.getpid()}')
+
 	if C.setsid() < 0 {
-		panic('could not detach')
+		panic('Could not detach')
 	}
 
 	pid = os.fork()
@@ -58,7 +90,17 @@ fn main() {
 		exit(0)
 	}
 	println('Service PID: ${os.getpid()}')
+	mut fp := os.create(fpid) or { panic('PID file could not be created!') }
+	fp.write_string(os.getpid().str()) or { panic('PID file could not be written!') }
+	fp.close()
+
+	defer {
+		// TODO: reboot and shutdown, this file does not get cleaned!
+		os.rm(fpid) or { panic('Could not remove PID file!') }
+	}
+
 	os.chdir('/')!
+
 	// Redirect standard file descriptors to /dev/null
 	// If you don't do this then the terminal will hang
 	// when you want to close it.
