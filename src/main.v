@@ -15,7 +15,8 @@ fn C.setsid() int
 const endtag = '<endtag/>'
 const socket_path = '/tmp/preview_server.sock'
 const dbpath = os.home_dir() + '/repos/sniploc-bulma-carton/src/db/dbase.sqlite'
-const fpid = os.home_dir() + '/.local/state/snippet_preview_server/pid'
+// const fpid = os.home_dir() + '/.local/state/snippet_preview_server/pid'
+const fpid = os.temp_dir() + '/sps.pid'
 
 const hl_bin = os.find_abs_path_of_executable('highlight') or {
 	eprintln('highlight is not installed or permission error!')
@@ -38,7 +39,7 @@ const synmap = {
 
 fn signal_handler(signal os.Signal) {
 	match signal {
-		.term, .int, .tstp, .abrt {
+		.term, .int {
 			os.rm(fpid) or { panic('Could not delete PID file') }
 		}
 		else {
@@ -51,12 +52,10 @@ fn main() {
 	// Register signal handlers
 	os.signal_opt(.term, signal_handler)!
 	os.signal_opt(.int, signal_handler)!
-	os.signal_opt(.tstp, signal_handler)!
-	os.signal_opt(.abrt, signal_handler)!
 
-	if !os.is_dir(fpid) {
-		os.mkdir_all(os.dir(fpid)) or { panic('Could not create pid file directory!') }
-	}
+	// if !os.is_dir(fpid) {
+	// 	os.mkdir_all(os.dir(fpid)) or { panic('Could not create pid file directory!') }
+	// }
 
 	if os.is_file(fpid) {
 		pid := os.read_file(fpid) or { panic('Could not read PID file!') }
@@ -89,15 +88,18 @@ fn main() {
 		// Parent process exits
 		exit(0)
 	}
+
+	// We continue our way as a fork.
+
 	println('Service PID: ${os.getpid()}')
 	mut fp := os.create(fpid) or { panic('PID file could not be created!') }
 	fp.write_string(os.getpid().str()) or { panic('PID file could not be written!') }
 	fp.close()
 
-	defer {
-		// TODO: reboot and shutdown, this file does not get cleaned!
-		os.rm(fpid) or { panic('Could not remove PID file!') }
-	}
+	// defer {
+	// 	// TODO: reboot and shutdown, this file does not get cleaned!
+	// 	os.rm(fpid) or { panic('Could not remove PID file!') }
+	// }
 
 	os.chdir('/')!
 
@@ -110,8 +112,6 @@ fn main() {
 	stdin.reopen('/dev/null', 'r')!
 	stdout.reopen('/dev/null', 'w')!
 	stderr.reopen('/dev/null', 'w')!
-
-	// We continue our way as a fork.
 
 	// Run highlight in service-mode
 	mut p := os.new_process(hl_bin)
@@ -139,7 +139,19 @@ fn main() {
 			println('Server read: connection dropped')
 			return
 		}
-		uuid, hl := buf[..read].bytestr().split_once(' ')?
+
+		// NOTICE: This code has to change if you will handle more arguments.
+		// If there are two arguments, then we query for a snippet
+		// If only one argument, then we want to clear the cache
+		// TODO: Handle the input by checking words
+		uuid, hl := buf[..read].bytestr().split_once(' ') or { 'ccache', '' }
+
+		if uuid == 'ccache' {
+			cached.flush()
+			new_conn.write_string('cleared')!
+			new_conn.close()!
+			continue outer
+		}
 
 		if !cached.exists(uuid) {
 			row := db.exec_param(query, uuid)!
