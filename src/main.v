@@ -37,21 +37,8 @@ const synmap = {
 	'inode/directory': 'txt'
 }
 
-fn signal_handler(signal os.Signal) {
-	match signal {
-		.term, .int {
-			os.rm(fpid) or { panic('Could not delete PID file') }
-		}
-		else {
-			println('Received unknown signal: ${signal}')
-		}
-	}
-}
 
 fn main() {
-	// Register signal handlers
-	os.signal_opt(.term, signal_handler)!
-	os.signal_opt(.int, signal_handler)!
 
 	// if !os.is_dir(fpid) {
 	// 	os.mkdir_all(os.dir(fpid)) or { panic('Could not create pid file directory!') }
@@ -59,7 +46,7 @@ fn main() {
 
 	if os.is_file(fpid) {
 		pid := os.read_file(fpid) or { panic('Could not read PID file!') }
-		if os.is_dir('/proc/${pid}') {
+		if pid != '' && os.is_dir('/proc/${pid}') {
 			println('Process is already running!')
 			exit(0)
 		} else {
@@ -96,22 +83,7 @@ fn main() {
 	fp.write_string(os.getpid().str()) or { panic('PID file could not be written!') }
 	fp.close()
 
-	// defer {
-	// 	// TODO: reboot and shutdown, this file does not get cleaned!
-	// 	os.rm(fpid) or { panic('Could not remove PID file!') }
-	// }
-
 	os.chdir('/')!
-
-	// Redirect standard file descriptors to /dev/null
-	// If you don't do this then the terminal will hang
-	// when you want to close it.
-	mut stdin := os.stdin()
-	mut stdout := os.stdout()
-	mut stderr := os.stderr()
-	stdin.reopen('/dev/null', 'r')!
-	stdout.reopen('/dev/null', 'w')!
-	stderr.reopen('/dev/null', 'w')!
 
 	// Run highlight in service-mode
 	mut p := os.new_process(hl_bin)
@@ -119,7 +91,30 @@ fn main() {
 	p.set_redirect_stdio()
 	p.run()
 
-	query := 'SELECT content, type, description, title FROM snpy_items WHERE snpy_items.uuid IS ?'
+	// Register signal handlers
+	// signal_handler := fn (signal os.Signal) { match signal {
+	signal_handler := fn [mut p] (signal os.Signal) { match signal {
+			.term, .int {
+			  // p will be killed by the os anyway.
+				p.signal_term()
+				os.rm(fpid) or { panic('Could not delete PID file') }
+			  exit(0)
+			}
+			else {
+				println('Received unknown signal: ${signal}')
+			}
+		}
+	}
+	os.signal_opt(.term, signal_handler)!
+	os.signal_opt(.int, signal_handler)!
+
+	query := 'SELECT
+	content,
+	type,
+	description,
+	title
+	FROM snpy_items
+	WHERE snpy_items.uuid IS ?'
 
 	db := sqlite.connect_full(dbpath, [.readonly], 'unix')!
 	_ := db.exec_none('PRAGMA synchronous = OFF;PRAGMA cache_size = 5000')
@@ -132,7 +127,6 @@ fn main() {
 	mut cacher := cache.new(cleanup_interval: time.second * 3600)
 	mut cached := cacher.table('snippets')!
 	outer: for {
-		// TODO: continue thing
 		mut new_conn := l.accept() or { continue }
 		mut buf := []u8{len: 100, init: 0}
 		read := new_conn.read(mut buf) or {
@@ -140,7 +134,7 @@ fn main() {
 			return
 		}
 
-		// NOTICE: This code has to change if you will handle more arguments.
+		// NOTICE: This code has to change if need handling more arguments.
 		// If there are two arguments, then we query for a snippet
 		// If only one argument, then we want to clear the cache
 		// TODO: Handle the input by checking words
@@ -159,11 +153,12 @@ fn main() {
 
 			syn := if snp[1] in synmap { synmap[snp[1]] } else { snp[1] }
 
+			// Send snippet content to the highlight process
 			p.stdin_write('eof=\x01;tag=${endtag};syntax=${syn}\n')
-
 			p.stdin_write(snp[0] + '\n')
 			p.stdin_write('\n\x01\n')
 
+			// The output buffer to be returned as the snippet preview
 			mut bl := strings.new_builder(512)
 
 			// The title
@@ -179,7 +174,6 @@ fn main() {
 			for {
 				result := p.stdout_read()
 				bl.write_string(result)
-				// TODO: This 'if' is really necessary?
 				if result.ends_with(endtag + '\n') {
 					new_conn.write_string(bl[..bl.len - 11].str()) or {
 						println('Server write: connection dropped')
