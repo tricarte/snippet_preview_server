@@ -134,19 +134,25 @@ fn main() {
 			return
 		}
 
-		// NOTICE: This code has to change if need handling more arguments.
-		// If there are two arguments, then we query for a snippet
-		// If only one argument, then we want to clear the cache
-		// TODO: Handle the input by checking words
-		uuid, hl := buf[..read].bytestr().split_once(' ') or { 'ccache', '' }
+		// uuid, hl := buf[..read].bytestr().split_once(' ') or { 'ccache', '' }
+		input := buf[..read].bytestr()
 
-		if uuid == 'ccache' {
-			cached.flush()
+		if input.starts_with('ccache') {
+			_, uuid := input.split_once(' ') or { '', '' }
+			if uuid == '' {
+				cached.flush()
+			} else {
+				cached.delete(uuid) or { panic('Cached item could not be deleted!') }
+			}
 			new_conn.write_string('cleared')!
 			new_conn.close()!
 			continue outer
 		}
 
+		// For now, the only other possible request is dumping
+		in_arr := input.split(' ')
+		uuid := in_arr[0]
+		hl := in_arr[1]
 		if !cached.exists(uuid) {
 			row := db.exec_param(query, uuid)!
 			snp := row[0].vals
